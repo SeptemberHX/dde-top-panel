@@ -77,7 +77,7 @@ private slots:
 private:
     MainSettingWidget *m_settingWidget;
 
-    QScreen *primaryScreen;
+    QScreen *primaryScreen = nullptr;
     DBusDisplay *m_display;
     QMap<QScreen *, MainWindow *> mwMap;
     void rearrange();

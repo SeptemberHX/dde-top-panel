@@ -1,50 +1,22 @@
-#ifndef MAINSETTINGWIDGET_H
-#define MAINSETTINGWIDGET_H
+#pragma once
 
 #include <QWidget>
 
-namespace Ui {
-class MainSettingWidget;
-}
+class QMenu;
+class QVBoxLayout;
+class QLineEdit;
 
 class MainSettingWidget : public QWidget
 {
     Q_OBJECT
-
+    Q_CLASSINFO("D-Bus Interface", "org.deepin.TopPanel")
 public:
     explicit MainSettingWidget(QWidget *parent = nullptr);
-    ~MainSettingWidget();
-
+    void setPluginMenu(QMenu *menu);
+public slots:
+    Q_SCRIPTABLE void showSettings();
 private:
-    Ui::MainSettingWidget *ui;
-    QMovie *movie;
-protected:
-    void closeEvent(QCloseEvent *event) override;
-
-protected:
-    void hideEvent(QHideEvent *event) override;
-
-protected:
-    void showEvent(QShowEvent *event) override;
-
-private:
-
-    void opacityValueChanged(int value);
-    void panelColorButtonClicked();
-    void fontColorButtonClicked();
-    void closeButtonClicked();
-    void closeResetButtonClicked();
-
-    void unmaxButtonClicked();
-    void unmaxResetButtonClicked();
-
-    void minButtonClicked();
-    void minResetButtonClicked();
-
-    void defaultButtonClicked();
-    void defaultResetButtonClicked();
-
-    void buttonHighlightColorButtonClicked();
+    void applyPalette();
+    QVBoxLayout *pluginRows;
+    QLineEdit *search;
 };
-
-#endif // MAINSETTINGWIDGET_H

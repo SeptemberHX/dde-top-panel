@@ -1,0 +1,6 @@
+{
+    "Name": "ddplugin-top-panel",
+    "Version": "1.0.0",
+    "CompatVersion": "1.0.0",
+    "Depends": [{"Name": "ddplugin-core", "Version": "1.0.0"}]
+}

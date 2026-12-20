@@ -1,19 +1,20 @@
+#include "../../desktop/PanelGeometry.h"
 //
 // Created by septemberhx on 2020/6/5.
 //
 
 #include "CustomSettings.h"
 #include <QSettings>
+#include <QtDBus>
 #include <QDir>
 #include <DGuiApplicationHelper>
-#include <DApplicationHelper>
 #include <DSysInfo>
 
 DGUI_USE_NAMESPACE
 
 CustomSettings::CustomSettings() {
-    this->defaultIconPathLight = ":/icons/linux.svg";
-    this->defaultIconPathDark = ":/icons/linux-light.svg";
+    this->defaultIconPathLight = ":/icons/launcher.svg";
+    this->defaultIconPathDark = ":/icons/launcher.svg";
 
     this->setDefaultPanelOpacity();
     this->setDefaultPanelBgColor();
@@ -31,7 +32,7 @@ CustomSettings::CustomSettings() {
     this->showLogoWithAppName = true;
     this->ignoreDock = false;
     this->buttonOnLeft = true;
-    this->panelHeight = 24;
+    this->panelHeight = TopPanel::height;
 
     this->buttonHighlight = true;
     this->buttonHighLightColor = QColor("#9d2933");
@@ -41,6 +42,7 @@ CustomSettings::CustomSettings() {
     this->defaultLightColor = Qt::white;
 
     this->readSettings();
+    watchDockOpacity();
     connect(this, &CustomSettings::settingsChanged, this, &CustomSettings::saveSettings);
 }
 
@@ -50,16 +52,45 @@ CustomSettings *CustomSettings::instance() {
 }
 
 qreal CustomSettings::getPanelOpacity() const {
-    if (this->isFollowSystemTheme()) {
-        return 80;
-    } else {
-        return panelOpacity;
-    }
+    return followDockOpacity && dockOpacity >= 0 ? dockOpacity : panelOpacity;
 }
 
 void CustomSettings::setPanelOpacity(qreal panelOpacity) {
-    CustomSettings::panelOpacity = panelOpacity;
+    followDockOpacity = false;
+    CustomSettings::panelOpacity = qBound(0,qRound(panelOpacity),100);
     emit settingsChanged();
+}
+
+void CustomSettings::setFollowDockOpacity(bool enabled) {
+    if (followDockOpacity == enabled) return;
+    followDockOpacity = enabled;
+    emit settingsChanged();
+}
+
+void CustomSettings::watchDockOpacity() {
+    const QString service = "org.deepin.dde.Appearance1";
+    const QString path = "/org/deepin/dde/Appearance1";
+    auto bus = QDBusConnection::sessionBus();
+    bus.connect(service,path,"org.freedesktop.DBus.Properties","PropertiesChanged",
+                this,SLOT(appearanceChanged(QString,QVariantMap)));
+    auto request = QDBusMessage::createMethodCall(service,path,"org.freedesktop.DBus.Properties","Get");
+    request << service << "Opacity";
+    auto watcher = new QDBusPendingCallWatcher(bus.asyncCall(request),this);
+    connect(watcher,&QDBusPendingCallWatcher::finished,this,[this,watcher,service] {
+        QDBusPendingReply<QDBusVariant> reply = *watcher;
+        if (reply.isValid() && dockOpacity < 0)
+            appearanceChanged(service,{{"Opacity",reply.value().variant()}});
+        watcher->deleteLater();
+    });
+}
+
+void CustomSettings::appearanceChanged(const QString &interface, const QVariantMap &values) {
+    if (interface != "org.deepin.dde.Appearance1") return;
+    bool ok = false;
+    const double opacity = values.value("Opacity").toDouble(&ok);
+    if (!ok || !(opacity >= 0 && opacity <= 1)) return;
+    dockOpacity = qRound(opacity * 100);
+    emit opacityChanged();
 }
 
 const QColor &CustomSettings::getPanelBgColor() const {
@@ -142,7 +173,7 @@ void CustomSettings::setActiveMinimizedIconPath(const QString &activeMinimizedIc
 }
 
 const QString &CustomSettings::getActiveDefaultAppIconPath() const {
-    if (this->isFollowSystemTheme() && activeDefaultAppIconPath == ":/icons/linux.svg") {
+    if (activeDefaultAppIconPath == ":/icons/linux.svg") {
         switch (DGuiApplicationHelper::instance()->themeType()) {
             case Dtk::Gui::DGuiApplicationHelper::DarkType: 
                 return this->defaultIconPathDark;
@@ -171,7 +202,7 @@ void CustomSettings::setDefaultActiveMinimizedIconPath() {
 }
 
 void CustomSettings::setDefaultActiveDefaultAppIconPath() {
-    this->activeDefaultAppIconPath = ":/icons/linux.svg";
+    this->activeDefaultAppIconPath = ":/icons/launcher.svg";
 }
 
 void CustomSettings::setDefaultActiveFont() {
@@ -187,7 +218,7 @@ void CustomSettings::setDefaultPanelBgColor() {
 }
 
 void CustomSettings::setDefaultPanelOpacity() {
-    this->panelOpacity = 50;
+    this->panelOpacity = 80;
 }
 
 void CustomSettings::resetCloseIconPath() {
@@ -226,14 +257,16 @@ void CustomSettings::setShowGlobalMenuOnHover(bool showGlobalMenuOnHover) {
 void CustomSettings::saveSettings() {
     QSettings settings("dde-top-panel", "top-panel");
 
-    settings.setValue("panel/bgColor", this->getPanelBgColor());
-    settings.setValue("panel/opacity", this->getPanelOpacity());
+    settings.setValue("panel/bgColor", panelBgColor);
+    settings.setValue("panel/colorControls", colored);
+    settings.setValue("panel/opacity", panelOpacity);
+    settings.setValue("panel/followDockOpacity", followDockOpacity);
     settings.setValue("panel/followSystemTheme", this->isFollowSystemTheme());
-    settings.setValue("windowControl/fontColor", this->getActiveFontColor());
+    settings.setValue("windowControl/fontColor", activeFontColor);
     settings.setValue("windowControl/closeIcon", this->getActiveCloseIconPath());
     settings.setValue("windowControl/unmaxIcon", this->getActiveUnmaximizedIconPath());
     settings.setValue("windowControl/minIcon", this->getActiveMinimizedIconPath());
-    settings.setValue("windowControl/defaultIcon", this->getActiveDefaultAppIconPath());
+    settings.setValue("windowControl/defaultIcon", activeDefaultAppIconPath);
     settings.setValue("windowControl/showMenuOnHover", this->isShowGlobalMenuOnHover());
     settings.setValue("windowControl/showControlButtons", this->isShowControlButtons());
     settings.setValue("windowControl/showAppNameInsteadIcon", this->isShowAppNameInsteadIcon());
@@ -243,15 +276,15 @@ void CustomSettings::saveSettings() {
     settings.setValue("windowControl/enableButtonHighlight", this->isButtonHighlight());
     settings.setValue("windowControl/buttonHighlightColor", this->buttonHighLightColor);
     settings.setValue("windowControl/allowDragWindowWhenMax", this->allowDragWindowWhenMax);
-
-    QSettings kwinrc(getConfigPath(), QSettings::IniFormat);
-    kwinrc.setValue("Windows/BorderlessMaximizedWindows", this->hideTitleWhenMax);
 }
 
 void CustomSettings::readSettings() {
     QSettings settings("dde-top-panel", "top-panel");
     this->panelBgColor = settings.value("panel/bgColor", this->panelBgColor).value<QColor>();
-    this->panelOpacity = settings.value("panel/opacity", this->panelOpacity).toUInt();
+    panelOpacity = qBound(0, settings.value("panel/opacity", 80).toInt(), 100);
+    // Migrate the old default while retaining explicitly customized opacity.
+    followDockOpacity = settings.value("panel/followDockOpacity", panelOpacity == 80).toBool();
+    colored = settings.value("panel/colorControls", true).toBool();
     this->activeFontColor = settings.value("windowControl/fontColor", this->activeFontColor).value<QColor>();
     this->activeCloseIconPath = settings.value("windowControl/closeIcon", this->activeCloseIconPath).toString();
     this->activeUnmaximizedIconPath = settings.value("windowControl/unmaxIcon", this->activeUnmaximizedIconPath).toString();
@@ -345,7 +378,11 @@ bool CustomSettings::isHideTitleWhenMax() const {
 }
 
 void CustomSettings::setHideTitleWhenMax(bool hideTitleWhenMax) {
-    CustomSettings::hideTitleWhenMax = hideTitleWhenMax;
+    if (this->hideTitleWhenMax == hideTitleWhenMax) return;
+    this->hideTitleWhenMax = hideTitleWhenMax;
+    QSettings kwinrc(getConfigPath(), QSettings::IniFormat);
+    kwinrc.setValue("Windows/BorderlessMaximizedWindows", this->hideTitleWhenMax);
+    kwinrc.sync();
     emit settingsChanged();
 }
 
@@ -370,10 +407,13 @@ void CustomSettings::setAllowDragWindowWhenMax(bool allowDragWindowWhenMax) {
 QString CustomSettings::getConfigPath() {
     QString version = Dtk::Core::DSysInfo::deepinVersion();
     QString configPath = QDir::homePath();
-    if (version == "20") {
-        configPath += "/.config/kwinrc";
-    } else if(version == "23"){
-        configPath += "/.config/deepin-kwinrc";
-    }
-    return configPath;
+    return configPath + (version == "23" ? "/.config/deepin-kwinrc" : "/.config/kwinrc");
+}
+
+
+void CustomSettings::setColorControls(bool value)
+{
+    if (colored == value) return;
+    colored = value;
+    emit settingsChanged();
 }

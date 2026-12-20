@@ -22,563 +22,141 @@
  ******************************************************************/
 
 #include "appmenumodel.h"
-
-#include "config-X11.h"
-
-#if HAVE_X11
-#include <QX11Info>
-#include <xcb/xcb.h>
-#endif
-
-#include <QAction>
-#include <QMenu>
-#include <QDBusConnection>
-#include <QDBusConnectionInterface>
-#include <QDBusServiceWatcher>
-#include <QGuiApplication>
-
-#include <QDebug>
-#include <QWindow>
-#include <QScreen>
-#include <QApplication>
-#include <QDesktopWidget>
-#include "../frame/util/XUtils.h"
-
 #include "dbusmenuimporter.h"
+#include <KX11Extras>
+#include <NETWM>
+#include <QApplication>
+#include <QMenu>
+#include <QTimer>
+#include <QtDBus>
+#include <xcb/xcb.h>
 
-static const QByteArray s_x11AppMenuServiceNamePropertyName = QByteArrayLiteral("_KDE_NET_WM_APPMENU_SERVICE_NAME");
-static const QByteArray s_x11AppMenuObjectPathPropertyName = QByteArrayLiteral("_KDE_NET_WM_APPMENU_OBJECT_PATH");
-
-#if HAVE_X11
-static QHash<QByteArray, xcb_atom_t> s_atoms;
-#endif
-
-class KDBusMenuImporter : public DBusMenuImporter
-{
-
-public:
-    KDBusMenuImporter(const QString &service, const QString &path, QObject *parent)
-        : DBusMenuImporter(service, path, parent) {
-
-    }
-
-protected:
-    QIcon iconForName(const QString &name) override {
-        return QIcon::fromTheme(name);
-    }
-
-};
+namespace {
+const QString registrar = "com.canonical.AppMenu.Registrar";
+const QString registrarPath = "/com/canonical/AppMenu/Registrar";
+}
 
 AppMenuModel::AppMenuModel(QObject *parent)
-    : QAbstractListModel(parent),
-      m_serviceWatcher(new QDBusServiceWatcher(this))
+    : QObject(parent), watcher(new QDBusServiceWatcher(this))
 {
-    if (!KWindowSystem::isPlatformX11()) {
-        return;
-    }
-
-    invisibleWidget.hide();
-
-    connect(this, &AppMenuModel::winIdChanged, this, [this] {
-        onActiveWindowChanged(m_winId.toUInt());
+    auto bus = QDBusConnection::sessionBus();
+    watcher->setConnection(bus);
+    watcher->addWatchedService(registrar);
+    connect(watcher,&QDBusServiceWatcher::serviceOwnerChanged,this,
+            [this](const QString &name,const QString &,const QString &owner) {
+        if (name == registrar) resolve();
+        else if (name == serviceName && owner.isEmpty()) clear();
     });
-
-    connect(KWindowSystem::self(), &KWindowSystem::activeWindowChanged, this, &AppMenuModel::onActiveWindowChanged);
-    connect(KWindowSystem::self()
-            , static_cast<void (KWindowSystem::*)(WId)>(&KWindowSystem::windowChanged)
-            , this
-            , &AppMenuModel::onWindowChanged);
-    connect(KWindowSystem::self()
-            , static_cast<void (KWindowSystem::*)(WId)>(&KWindowSystem::windowRemoved)
-            , this
-            , &AppMenuModel::onWindowRemoved);
-
-    connect(this, &AppMenuModel::modelNeedsUpdate, this, [this] {
-        if (!m_updatePending)
-        {
-            m_updatePending = true;
-            QMetaObject::invokeMethod(this, "update", Qt::QueuedConnection);
-        }
+    bus.connect(registrar,registrarPath,registrar,"WindowRegistered",
+                this,SLOT(registered(uint,QString,QDBusObjectPath)));
+    bus.connect(registrar,registrarPath,registrar,"WindowUnregistered",
+                this,SLOT(unregistered(uint)));
+    connect(KX11Extras::self(),&KX11Extras::windowRemoved,this,[this](WId id) {
+        if (current == id) setWinId(0);
+        else if (candidates.contains(id)) resolve();
     });
-
-    connect(this, &AppMenuModel::screenGeometryChanged, this, [this] {
-        onWindowChanged(m_currentWindowId);
-    });
-
-    onActiveWindowChanged(KWindowSystem::activeWindow());
-
-    m_serviceWatcher->setConnection(QDBusConnection::sessionBus());
-    //if our current DBus connection gets lost, close the menu
-    //we'll select the new menu when the focus changes
-    connect(m_serviceWatcher, &QDBusServiceWatcher::serviceUnregistered, this, [this](const QString & serviceName) {
-        if (serviceName == m_serviceName) {
-            setMenuAvailable(false);
-            emit modelNeedsUpdate();
-        }
-    });
-
-    connect(KWindowSystem::self(), qOverload<WId, NET::Properties, NET::Properties2>(&KWindowSystem::windowChanged),
-            this, [this](WId id, NET::Properties properties, NET::Properties2 properties2) {
-        if (KWindowSystem::activeWindow() != id) return;
-
-        if (properties.testFlag(NET::WMGeometry)) {
-            int currScreenNum = QApplication::desktop()->screenNumber(qobject_cast<QWidget *>(this->parent()));
-            int activeWinScreenNum = XUtils::getWindowScreenNum(id);
-            if (activeWinScreenNum >= 0 && activeWinScreenNum != currScreenNum) {
-                if (XUtils::checkIfBadWindow(this->m_currentWindowId) || this->m_currentWindowId == id) {
-                    this->m_currentWindowId = -1;
-                    this->m_winId = -1;
-                    this->setMenuAvailable(false);
-                    emit modelNeedsUpdate();
-                }
-                return;
-            } else {
-                KWindowInfo info(id, NET::WMState | NET::WMGeometry);
-                if (XUtils::checkIfWinMinimun(this->m_currentWindowId)) {
-                    this->m_currentWindowId = -1;
-                    this->m_winId = -1;
-                    this->setMenuAvailable(false);
-                    emit modelNeedsUpdate();
-                }
-            }
-        }
+    connect(KX11Extras::self(),&KX11Extras::windowChanged,this,
+            [this](WId id,NET::Properties,NET::Properties2 properties) {
+        if (candidates.contains(id) && (properties & (NET::WM2AppMenuServiceName |
+            NET::WM2AppMenuObjectPath | NET::WM2TransientFor))) resolve();
     });
 }
 
-AppMenuModel::~AppMenuModel() = default;
-
-bool AppMenuModel::filterByActive() const
+void AppMenuModel::setWinId(WId window)
 {
-    return m_filterByActive;
+    if (current == window) return;
+    current = window;
+    clear();
+    resolve();
 }
 
-void AppMenuModel::setFilterByActive(bool active)
+void AppMenuModel::resolve()
 {
-    if (m_filterByActive == active) {
-        return;
-    }
-
-    m_filterByActive = active;
-    emit filterByActiveChanged();
-}
-
-bool AppMenuModel::filterChildren() const
-{
-    return m_filterChildren;
-}
-
-void AppMenuModel::setFilterChildren(bool hideChildren)
-{
-    if (m_filterChildren == hideChildren) {
-        return;
-    }
-
-    m_filterChildren = hideChildren;
-    emit filterChildrenChanged();
-}
-
-
-bool AppMenuModel::menuAvailable() const
-{
-    return m_menuAvailable;
-}
-
-void AppMenuModel::setMenuAvailable(bool set)
-{
-    if (m_menuAvailable != set) {
-        m_menuAvailable = set;
-        onWindowChanged(m_currentWindowId);
-        emit menuAvailableChanged();
-    }
-}
-
-QRect AppMenuModel::screenGeometry() const
-{
-    return m_screenGeometry;
-}
-
-void AppMenuModel::setScreenGeometry(QRect geometry)
-{
-    if (m_screenGeometry == geometry) {
-        return;
-    }
-
-    m_screenGeometry = geometry;
-    emit screenGeometryChanged();
-}
-
-bool AppMenuModel::visible() const
-{
-    return m_visible;
-}
-
-void AppMenuModel::setVisible(bool visible)
-{
-    if (m_visible != visible) {
-        m_visible = visible;
-        emit visibleChanged();
-    }
-}
-
-QVariant AppMenuModel::winId() const
-{
-    return m_winId;
-}
-
-void AppMenuModel::setWinId(const QVariant &id)
-{
-    if (m_winId == id) {
-        return;
-    }
-
-    m_winId = id;
-    emit winIdChanged();
-}
-
-int AppMenuModel::rowCount(const QModelIndex &parent) const
-{
-    Q_UNUSED(parent);
-
-    if (!m_menuAvailable || !m_menu) {
-        return 0;
-    }
-
-    return m_menu->actions().count();
-}
-
-void AppMenuModel::update()
-{
-    beginResetModel();
-    endResetModel();
-    m_updatePending = false;
-}
-
-
-void AppMenuModel::onActiveWindowChanged(WId id)
-{
-    qApp->removeNativeEventFilter(this);
-
-//    if (m_winId!=-1  && m_winId!=id) {
-//        //! ignore any other window except the one preferred from plasmoid
-//        return;
-//    }
-
-    if (!id) {
-        return;  // temporary fix for losing focus when pressing Alt on deepin v20; or just Alt shortcut ? not sure.
-    }
-
-    int currScreenNum = QApplication::desktop()->screenNumber(qobject_cast<QWidget*>(this->parent()));
-    int activeWinScreenNum = XUtils::getWindowScreenNum(id);
-
-    if (activeWinScreenNum >= 0 && activeWinScreenNum != currScreenNum) {
-        if (XUtils::checkIfBadWindow(m_currentWindowId)) {
-            setMenuAvailable(false);
-            emit modelNeedsUpdate();
-        } else if (XUtils::checkIfWinMinimun(this->m_currentWindowId)) {
-            setMenuAvailable(false);
-            emit modelNeedsUpdate();
-        }
-        return;
-    }
-
-    if (!id) {
-        setMenuAvailable(false);
-        emit modelNeedsUpdate();
-        return;
-    }
-
-#if HAVE_X11
-
-    if (KWindowSystem::isPlatformX11()) {
-        auto *c = QX11Info::connection();
-
-        auto getWindowPropertyString = [c, this](WId id, const QByteArray & name) -> QByteArray {
-            QByteArray value;
-
-            if (!s_atoms.contains(name))
-            {
-                const xcb_intern_atom_cookie_t atomCookie = xcb_intern_atom(c, false, name.length(), name.constData());
-                QScopedPointer<xcb_intern_atom_reply_t, QScopedPointerPodDeleter> atomReply(xcb_intern_atom_reply(c, atomCookie, nullptr));
-
-                if (atomReply.isNull()) {
-                    return value;
-                }
-
-                s_atoms[name] = atomReply->atom;
-
-                if (s_atoms[name] == XCB_ATOM_NONE) {
-                    return value;
-                }
-            }
-
-            static const long MAX_PROP_SIZE = 10000;
-            auto propertyCookie = xcb_get_property(c, false, id, s_atoms[name], XCB_ATOM_STRING, 0, MAX_PROP_SIZE);
-            QScopedPointer<xcb_get_property_reply_t, QScopedPointerPodDeleter> propertyReply(xcb_get_property_reply(c, propertyCookie, nullptr));
-
-            if (propertyReply.isNull())
-            {
-                return value;
-            }
-
-            if (propertyReply->type == XCB_ATOM_STRING && propertyReply->format == 8 && propertyReply->value_len > 0)
-            {
-                const char *data = (const char *) xcb_get_property_value(propertyReply.data());
-                int len = propertyReply->value_len;
-
-                if (data) {
-                    value = QByteArray(data, data[len - 1] ? len : len - 1);
-                }
-            }
-
-            return value;
-        };
-
-        auto updateMenuFromWindowIfHasMenu = [this, &getWindowPropertyString](WId id) {
-            const QString serviceName = QString::fromUtf8(getWindowPropertyString(id, s_x11AppMenuServiceNamePropertyName));
-            const QString menuObjectPath = QString::fromUtf8(getWindowPropertyString(id, s_x11AppMenuObjectPathPropertyName));
-
-            if (!serviceName.isEmpty() && !menuObjectPath.isEmpty()) {
-                updateApplicationMenu(serviceName, menuObjectPath);
-                return true;
-            }
-
-            return false;
-        };
-
-        KWindowInfo info(id, NET::WMState | NET::WMWindowType | NET::WMGeometry, NET::WM2TransientFor);
-
-        if (info.hasState(NET::SkipTaskbar) ||
-                info.windowType(NET::UtilityMask) == NET::Utility ||
-                info.windowType(NET::DesktopMask) == NET::Desktop) {
-
-            //! hide when the windows or their transiet(s) do not have a menu
-            if (filterByActive()) {
-
-                KWindowInfo transientInfo = KWindowInfo(info.transientFor(), NET::WMState | NET::WMWindowType | NET::WMGeometry, NET::WM2TransientFor);
-
-                while (transientInfo.win()) {
-                    if (transientInfo.win() == m_currentWindowId) {
-                        filterWindow(info);
-                        return;
-                    }
-
-                    transientInfo = KWindowInfo(transientInfo.transientFor(), NET::WMState | NET::WMWindowType | NET::WMGeometry, NET::WM2TransientFor);
-                }
-            }
-
-            if (filterByActive()) {
-                setVisible(false);
-            }
-
+    const auto serial = ++generation;
+    candidates.clear();
+    if (!current) return;
+    auto x11 = qApp->nativeInterface<QNativeInterface::QX11Application>();
+    auto connection = x11->connection();
+    const auto root = xcb_setup_roots_iterator(xcb_get_setup(connection)).data->root;
+    // Prefer this window's menu, then the parent of a dialog. Guard against
+    // malformed transient chains and never query the root window.
+    for (WId id=current; id && id!=root && !candidates.contains(id) && candidates.size()<16;) {
+        candidates.append(id);
+        NETWinInfo info(connection,id,root,NET::Properties(),
+                        NET::WM2AppMenuServiceName | NET::WM2AppMenuObjectPath | NET::WM2TransientFor);
+        const auto service = QString::fromUtf8(info.appMenuServiceName());
+        const auto path = QString::fromUtf8(info.appMenuObjectPath());
+        if (!service.isEmpty() && !path.isEmpty()) {
+            bind(service,path);
             return;
         }
-
-        m_currentWindowId = id;
-
-        if (!filterChildren()) {
-
-            KWindowInfo transientInfo = KWindowInfo(info.transientFor(), NET::WMState | NET::WMWindowType | NET::WMGeometry, NET::WM2TransientFor);
-
-            // look at transient windows first
-            while (transientInfo.win()) {
-                if (updateMenuFromWindowIfHasMenu(transientInfo.win())) {
-                    filterWindow(info);
-                    return;
-                }
-
-                transientInfo = KWindowInfo(transientInfo.transientFor(), NET::WMState | NET::WMWindowType | NET::WMGeometry, NET::WM2TransientFor);
-            }
-        }
-
-        if (updateMenuFromWindowIfHasMenu(id)) {
-            filterWindow(info);
-            return;
-        }
-
-        // monitor whether an app menu becomes available later
-        // this can happen when an app starts, shows its window, and only later announces global menu (e.g. Firefox)
-        qApp->installNativeEventFilter(this);
-        m_delayedMenuWindowId = id;
-
-        //no menu found, set it to unavailable
-        setMenuAvailable(false);
-        emit modelNeedsUpdate();
+        id = info.transientFor();
     }
-
-#endif
-
-}
-
-void AppMenuModel::onWindowChanged(WId id)
-{
-    if (m_currentWindowId == id) {
-        KWindowInfo info(id, NET::WMState | NET::WMGeometry);
-        filterWindow(info);
+    clear();
+    // Some exporters register only on D-Bus. Ignore replies for old windows.
+    for (auto id : std::as_const(candidates)) {
+        auto request = QDBusMessage::createMethodCall(registrar,registrarPath,registrar,"GetMenuForWindow");
+        request << uint(id);
+        auto pending = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(request,1000),this);
+        connect(pending,&QDBusPendingCallWatcher::finished,this,[this,pending,serial,id] {
+            QDBusPendingReply<QString,QDBusObjectPath> reply = *pending;
+            pending->deleteLater();
+            if (serial != generation || !reply.isValid() || reply.argumentAt<0>().isEmpty()) return;
+            if (id == current || !importer) bind(reply.argumentAt<0>(),reply.argumentAt<1>().path());
+        });
     }
 }
 
-void AppMenuModel::onWindowRemoved(WId id)
+void AppMenuModel::registered(uint window,const QString &service,const QDBusObjectPath &path)
 {
-    if (m_currentWindowId == id) {
-        setMenuAvailable(false);
-        setVisible(false);
+    if (current && (window == current || (candidates.contains(window) && !importer))) {
+        ++generation;
+        bind(service,path.path());
     }
 }
 
-void AppMenuModel::filterWindow(KWindowInfo &info)
+void AppMenuModel::unregistered(uint window)
 {
-    if (m_currentWindowId == info.win()) {
-        //! HACK: if the user has enabled screen scaling under X11 environment
-        //! then the window and screen geometries can not be trusted for comparison
-        //! before windows coordinates be adjusted properly.
-        //! BUG: 404500
-        QPoint windowCenter = info.geometry().center();
-        if (KWindowSystem::isPlatformX11()) {
-            windowCenter /= qApp->devicePixelRatio();
-        }
-        const bool contained = m_screenGeometry.isNull() || m_screenGeometry.contains(windowCenter);
-
-        const bool isActive = m_filterByActive ? info.win() == KWindowSystem::activeWindow() : true;
-
-        setVisible(isActive && !info.isMinimized() && contained);
+    if (candidates.contains(window)) {
+        ++generation;
+        clear();
     }
 }
 
-QHash<int, QByteArray> AppMenuModel::roleNames() const
+void AppMenuModel::clear()
 {
-    QHash<int, QByteArray> roleNames;
-    roleNames[MenuRole] = QByteArrayLiteral("activeMenu");
-    roleNames[ActionRole] = QByteArrayLiteral("activeActions");
-    return roleNames;
+    if (!importer) return;
+    watcher->removeWatchedService(serviceName);
+    importer->disconnect(this);
+    importer->deleteLater();
+    importer = nullptr;
+    serviceName.clear();
+    objectPath.clear();
+    emit menuChanged();
 }
 
-QVariant AppMenuModel::data(const QModelIndex &index, int role) const
+void AppMenuModel::bind(const QString &service,const QString &path)
 {
-    const int row = index.row();
-
-    if (row < 0 || !m_menuAvailable || !m_menu) {
-        return QVariant();
-    }
-
-    const auto actions = m_menu->actions();
-
-    if (row >= actions.count()) {
-        return QVariant();
-    }
-
-    if (role == MenuRole) { // TODO this should be Qt::DisplayRole
-        return actions.at(row)->text();
-    } else if (role == ActionRole) {
-        return QVariant::fromValue((void *) actions.at(row));
-    }
-
-    return QVariant();
-}
-
-void AppMenuModel::updateApplicationMenu(const QString &serviceName, const QString &menuObjectPath)
-{
-    if (m_serviceName == serviceName && m_menuObjectPath == menuObjectPath) {
-        if (m_importer) {
-            QMetaObject::invokeMethod(m_importer, "updateMenu", Qt::QueuedConnection);
+    if (service.isEmpty() || !path.startsWith('/')) return;
+    if (serviceName == service && objectPath == path) return;
+    clear();
+    serviceName = service;
+    objectPath = path;
+    watcher->addWatchedService(service);
+    importer = new DBusMenuImporter(service,path,this);
+    connect(importer,&DBusMenuImporter::actionActivationRequested,this,&AppMenuModel::activateAction);
+    connect(importer,&DBusMenuImporter::menuUpdated,this,[this](QMenu *menu) {
+        if (menu != importer->menu()) return;
+        for (auto action : menu->actions()) {
+            if (action->menu() && action->menu()->isEmpty()) importer->updateMenu(action->menu());
+            connect(action,&QAction::changed,this,&AppMenuModel::menuChanged,Qt::UniqueConnection);
+            connect(action,&QAction::destroyed,this,&AppMenuModel::menuChanged,Qt::UniqueConnection);
         }
-
-        return;
-    }
-
-    m_serviceName = serviceName;
-    m_serviceWatcher->setWatchedServices(QStringList({m_serviceName}));
-
-    m_menuObjectPath = menuObjectPath;
-
-    if (m_importer) {
-        m_importer->deleteLater();
-    }
-
-    m_importer = new KDBusMenuImporter(serviceName, menuObjectPath, this);
-    QMetaObject::invokeMethod(m_importer, "updateMenu", Qt::QueuedConnection);
-
-    connect(m_importer.data(), &DBusMenuImporter::menuUpdated, this, [ = ](QMenu * menu) {
-        m_menu = m_importer->menu();
-
-        if (m_menu.isNull() || menu != m_menu) {
-            return;
-        }
-
-        //cache first layer of sub menus, which we'll be popping up
-        for (QAction *a : m_menu->actions()) {
-
-            // signal dataChanged when the action changes
-            connect(a, &QAction::changed, this, [this, a] {
-                if (m_menuAvailable && m_menu)
-                {
-                    const int actionIdx = m_menu->actions().indexOf(a);
-
-                    if (actionIdx > -1) {
-                        const QModelIndex modelIdx = index(actionIdx, 0);
-                        emit dataChanged(modelIdx, modelIdx);
-                    }
-                }
-            });
-
-            connect(a, &QAction::destroyed, this, &AppMenuModel::modelNeedsUpdate);
-
-            if (a->menu()) {
-                m_importer->updateMenu(a->menu());
-            }
-        }
-
-        setMenuAvailable(true);
-        emit modelNeedsUpdate();
-    });
-
-    connect(m_importer.data(), &DBusMenuImporter::actionActivationRequested, this, [this](QAction * action) {
-        // TODO submenus
-        if (!m_menuAvailable || !m_menu) {
-            return;
-        }
-
-        const auto actions = m_menu->actions();
-        auto it = std::find(actions.begin(), actions.end(), action);
-
-        if (it != actions.end()) {
-            requestActivateIndex(it - actions.begin());
-        }
+        emit menuChanged();
     });
 }
 
-bool AppMenuModel::nativeEventFilter(const QByteArray &eventType, void *message, long *result)
+QList<QAction *> AppMenuModel::actions() const
 {
-    Q_UNUSED(result);
-
-    if (!KWindowSystem::isPlatformX11() || eventType != "xcb_generic_event_t") {
-        return false;
-    }
-
-#if HAVE_X11
-    auto e = static_cast<xcb_generic_event_t *>(message);
-    const uint8_t type = e->response_type & ~0x80;
-
-    if (type == XCB_PROPERTY_NOTIFY) {
-        auto *event = reinterpret_cast<xcb_property_notify_event_t *>(e);
-
-        if (event->window == m_delayedMenuWindowId) {
-
-            auto serviceNameAtom = s_atoms.value(s_x11AppMenuServiceNamePropertyName);
-            auto objectPathAtom = s_atoms.value(s_x11AppMenuObjectPathPropertyName);
-
-            if (serviceNameAtom != XCB_ATOM_NONE && objectPathAtom != XCB_ATOM_NONE) { // shouldn't happen
-                if (event->atom == serviceNameAtom || event->atom == objectPathAtom) {
-                    // see if we now have a menu
-                    onActiveWindowChanged(KWindowSystem::activeWindow());
-                }
-            }
-        }
-    }
-
-#else
-    Q_UNUSED(message);
-#endif
-
-    return false;
+    return importer ? importer->menu()->actions() : QList<QAction *>{};
 }
-

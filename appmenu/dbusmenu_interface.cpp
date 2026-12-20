@@ -23,6 +23,3 @@ ComCanonicalDbusmenuInterface::ComCanonicalDbusmenuInterface(const QString &serv
 ComCanonicalDbusmenuInterface::~ComCanonicalDbusmenuInterface()
 {
 }
-
-
-#include "dbusmenu_interface.moc"

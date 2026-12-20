@@ -20,10 +20,14 @@ set(CPACK_PACKAGE_NAME "dde-top-panel")
 # 设置架构
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
 
-# 设置依赖
-set(CPACK_DEBIAN_PACKAGE_DEPENDS
-        "libqt5dbus5, libqt5core5a, libqt5gui5, libxcb-ewmh2, libxcb1, libdframeworkdbus2,
-         libdtkcore5-bin, libkf5windowsystem5, libqt5svg5, libqt5concurrent5, libgsettings-qt1, libxcb-util1")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_RELEASE "13deepin25")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "dde-tray-loader, libqt6svg6, dde-launchpad")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "dock-network-plugin")
+set(CPACK_DEBIAN_PACKAGE_SUGGESTS "dde-globalmenu-service")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Top panel for Deepin Desktop Environment on X11")
+set(CPACK_STRIP_FILES ON)
 
 # 设置section
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
@@ -32,7 +36,7 @@ set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "Optional")
 
 # 设置description
-set(CPACK_PACKAGE_DESCRIPTION "DDE Top Panel is a top bar supporting the global menu for Deepin V20")
+set(CPACK_PACKAGE_DESCRIPTION "DDE Top Panel is a top bar supporting the global menu for Deepin on X11")
 
 # 设置联系方式
 set(CPACK_PACKAGE_CONTACT "september_hx@outlook.com")
@@ -40,14 +44,7 @@ set(CPACK_PACKAGE_CONTACT "september_hx@outlook.com")
 # 设置维护人
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "SeptemberHX")
 
-##############debian/control设置完成了，下面设置控制脚本，动态库，changelog等
-
-# lib目录下保存这一些动态库和安装控制脚本（postinst、postinst、preinst、prerm）  doc目录下是changelog和copyright等文件 这些东西是打包时要依赖的一些额外的东西
-set(LIBS_DIR ${CMAKE_SOURCE_DIR}/debian/scripts)
 set(DOCS_DIR ${CMAKE_SOURCE_DIR}/debian/doc)
-
-# 设置控制脚本，这些都是打包者本人自己准备的，没有就算了
-set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${LIBS_DIR}/postinst;${LIBS_DIR}/prerm")
 
 # 压缩 changelog
 include(GNUInstallDirs)
@@ -62,7 +59,7 @@ add_custom_command(
 
 add_custom_target(changelog ALL DEPENDS "${CMAKE_BINARY_DIR}/changelog.gz")
 
-install(FILES ${CMAKE_BINARY_DIR}/frame/dde-top-panel DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS dde-top-panel RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${CMAKE_SOURCE_DIR}/xml/com.deepin.dde.toppanel.gschema.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/glib-2.0/schemas)
 install(FILES ${CMAKE_SOURCE_DIR}/dde-top-panel.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/translations DESTINATION ${CMAKE_INSTALL_DATADIR}/dde-top-panel)

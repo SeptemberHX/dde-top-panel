@@ -1,0 +1,7 @@
+find_path(DFM_INCLUDE_DIR dfm-framework/lifecycle/plugin.h REQUIRED)
+find_library(DFM_FRAMEWORK dfm6-framework REQUIRED)
+find_library(DFM_BASE dfm6-base REQUIRED)
+add_library(dd-top-panel-plugin MODULE DesktopInset.cpp)
+target_include_directories(dd-top-panel-plugin PRIVATE ${DFM_INCLUDE_DIR})
+target_link_libraries(dd-top-panel-plugin PRIVATE Qt6::Widgets Qt6::DBus ${DFM_FRAMEWORK} ${DFM_BASE})
+install(TARGETS dd-top-panel-plugin LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/dde-file-manager/plugins/desktop-edge)

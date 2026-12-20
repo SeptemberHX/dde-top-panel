@@ -6,6 +6,7 @@
         <file alias="close.svg">resources/icons/close.svg</file>
         <file alias="maximum.svg">resources/icons/maximum.svg</file>
         <file alias="minimum.svg">resources/icons/minimum.svg</file>
+        <file alias="launcher.svg">resources/icons/launcher.svg</file>
         <file alias="linux.svg">resources/icons/linux.svg</file>
         <file alias="linux-light.svg">resources/icons/linux-light.svg</file>
         <file alias="reset.svg">resources/icons/reset.svg</file>

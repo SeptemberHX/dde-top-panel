@@ -50,6 +50,3 @@ void MenuImporterAdaptor::UnregisterWindow(uint windowId)
     // handle method call com.canonical.AppMenu.Registrar.UnregisterWindow
     parent()->UnregisterWindow(windowId);
 }
-
-
-#include "menuimporteradaptor.moc"

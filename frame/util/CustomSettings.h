@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QColor>
 #include <QFont>
+#include <QVariantMap>
 
 class CustomSettings : public QObject {
 
@@ -19,6 +20,9 @@ public:
     qreal getPanelOpacity() const;
 
     void setPanelOpacity(qreal panelOpacity);
+    bool followsDockOpacity() const { return followDockOpacity; }
+    void setFollowDockOpacity(bool enabled);
+    int getDockOpacity() const { return dockOpacity >= 0 ? dockOpacity : 80; }
 
     const QColor &getPanelBgColor() const;
 
@@ -89,6 +93,8 @@ public:
 
     void setButtonOnLeft(bool buttonOnLeft);
 
+    bool colorControls() const { return colored; }
+    void setColorControls(bool value);
     bool isButtonHighlight() const;
 
     void setButtonHighlight(bool buttonHighlight);
@@ -99,9 +105,14 @@ public:
 
 signals:
     void settingsChanged();
+    void opacityChanged();
+
+private slots:
+    void appearanceChanged(const QString &interface, const QVariantMap &values);
 
 private:
     CustomSettings();
+    void watchDockOpacity();
     QString getConfigPath();    
 
 private:
@@ -109,8 +120,10 @@ private:
 
     // panel
     quint8 panelOpacity;
+    bool followDockOpacity = true;
+    int dockOpacity = -1;
     QColor panelBgColor;
-    bool panelEnablePluginsOnAllScreen;
+    bool panelEnablePluginsOnAllScreen = false;
     bool showGlobalMenuOnHover;
 
     bool showControlButtons;
@@ -120,13 +133,14 @@ private:
     bool ignoreDock;
     bool buttonOnLeft;
     bool buttonHighlight;
+    bool colored = true;
     QColor buttonHighLightColor;
 
     bool hideTitleWhenMax;
 
     bool followSystemTheme;
 
-    bool allowDragWindowWhenMax;
+    bool allowDragWindowWhenMax = false;
 public:
     bool isAllowDragWindowWhenMax() const;
 

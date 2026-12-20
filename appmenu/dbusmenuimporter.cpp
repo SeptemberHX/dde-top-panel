@@ -1,3 +1,5 @@
+#include <QActionGroup>
+#include <QRegularExpression>
 /* This file is part of the dbusmenu-qt library
    Copyright 2009 Canonical
    Author: Aurelien Gateau <aurelien.gateau@canonical.com>
@@ -23,7 +25,7 @@
 //#include "debug.h"
 
 // Qt
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
@@ -58,7 +60,7 @@
 
 static const char *DBUSMENU_PROPERTY_ID = "_dbusmenu_id";
 static const char *DBUSMENU_PROPERTY_ICON_NAME = "_dbusmenu_icon_name";
-static const char *DBUSMENU_PROPERTY_ICON_DATA_HASH = "_dbusmenu_icon_data_hash";
+static const char *DBUSMENU_PROPERTY_ICON_DATA = "_dbusmenu_icon_data";
 
 static QAction *createKdeTitle(QAction *action, QWidget *parent)
 {
@@ -160,9 +162,20 @@ public:
      * @param requestedProperties which properties has been requested
      */
     void updateAction(QAction *action, const QVariantMap &map, const QStringList &requestedProperties) {
+        bool iconChanged = false;
         Q_FOREACH (const QString &key, requestedProperties) {
-            updateActionProperty(action, key, map.value(key));
+            if (key == QLatin1String("icon-name") || key == QLatin1String("icon-data")) {
+                const char *property = key == QLatin1String("icon-name")
+                    ? DBUSMENU_PROPERTY_ICON_NAME : DBUSMENU_PROPERTY_ICON_DATA;
+                if (action->property(property) != map.value(key)) {
+                    action->setProperty(property,map.value(key));
+                    iconChanged = true;
+                }
+            } else {
+                updateActionProperty(action, key, map.value(key));
+            }
         }
+        if (iconChanged) updateIcon(action);
     }
 
     void updateActionProperty(QAction *action, const QString &key, const QVariant &value) {
@@ -172,10 +185,6 @@ public:
             updateActionEnabled(action, value);
         } else if (key == QLatin1String("toggle-state")) {
             updateActionChecked(action, value);
-        } else if (key == QLatin1String("icon-name")) {
-            updateActionIconByName(action, value);
-        } else if (key == QLatin1String("icon-data")) {
-            updateActionIconByData(action, value);
         } else if (key == QLatin1String("visible")) {
             updateActionVisible(action, value);
         } else if (key == QLatin1String("shortcut")) {
@@ -187,7 +196,9 @@ public:
 
     void updateActionLabel(QAction *action, const QVariant &value) {
         QString text = swapMnemonicChar(value.toString(), '_', '&');
-        action->setText(text);
+        // Remove translated mnemonic suffixes such as 文件(&F), keeping real parentheses.
+        static const QRegularExpression suffix(QStringLiteral(R"(\s*[(（]&[A-Za-z0-9][)）]$)"));
+        action->setText(text.remove(suffix));
     }
 
     void updateActionEnabled(QAction *action, const QVariant &value) {
@@ -200,43 +211,29 @@ public:
         }
     }
 
-    void updateActionIconByName(QAction *action, const QVariant &value) {
-        const QString iconName = value.toString();
-        const QString previous = action->property(DBUSMENU_PROPERTY_ICON_NAME).toString();
-
-        if (previous == iconName) {
-            return;
+    void updateIcon(QAction *action) {
+        // Prefer scalable theme artwork. Keep the exported PNG available if
+        // the name is missing, unknown or later removed by the application.
+        const auto name = action->property(DBUSMENU_PROPERTY_ICON_NAME).toString();
+        QIcon icon;
+        if (!name.isEmpty()) icon = q->iconForName(name);
+        if (icon.isNull()) {
+            QPixmap source;
+            const auto bytes = action->property(DBUSMENU_PROPERTY_ICON_DATA).toByteArray();
+            if (source.loadFromData(bytes)) {
+                // QIcon does not enlarge a small bitmap to the requested size.
+                // Supply the 16 logical pixel menu slot at every display scale.
+                icon.addPixmap(source);
+                const int extent = qMax(source.width(),source.height());
+                const int maxScale = qCeil(qApp->devicePixelRatio());
+                for (int scale=1; scale<=maxScale; ++scale) {
+                    const int size = 16 * scale;
+                    if (extent < size)
+                        icon.addPixmap(source.scaled(size,size,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+                }
+            }
         }
-
-        action->setProperty(DBUSMENU_PROPERTY_ICON_NAME, iconName);
-
-        if (iconName.isEmpty()) {
-            action->setIcon(QIcon());
-            return;
-        }
-
-        action->setIcon(q->iconForName(iconName));
-    }
-
-    void updateActionIconByData(QAction *action, const QVariant &value) {
-        const QByteArray data = value.toByteArray();
-        uint dataHash = qHash(data);
-        uint previousDataHash = action->property(DBUSMENU_PROPERTY_ICON_DATA_HASH).toUInt();
-
-        if (previousDataHash == dataHash) {
-            return;
-        }
-
-        action->setProperty(DBUSMENU_PROPERTY_ICON_DATA_HASH, dataHash);
-        QPixmap pix;
-
-        if (!pix.loadFromData(data)) {
-            qDebug() << "Failed to decode icon-data property for action" << action->text();
-            action->setIcon(QIcon());
-            return;
-        }
-
-        action->setIcon(QIcon(pix));
+        action->setIcon(icon);
     }
 
     void updateActionVisible(QAction *action, const QVariant &value) {
@@ -300,7 +297,7 @@ DBusMenuImporter::~DBusMenuImporter()
     // Do not use "delete d->m_menu": even if we are being deleted we should
     // leave enough time for the menu to finish what it was doing, for example
     // if it was being displayed.
-    d->m_menu->deleteLater();
+    if (d->m_menu) d->m_menu->deleteLater();
     delete d;
 }
 
@@ -348,13 +345,7 @@ void DBusMenuImporterPrivate::slotItemsPropertiesUpdated(const DBusMenuItemList 
             continue;
         }
 
-        QVariantMap::ConstIterator
-        it = item.properties.constBegin(),
-        end = item.properties.constEnd();
-
-        for (; it != end; ++it) {
-            updateActionProperty(action, it.key(), it.value());
-        }
+        updateAction(action,item.properties,item.properties.keys());
     }
 
     Q_FOREACH (const DBusMenuItemKeys &item, removedList) {
@@ -365,9 +356,7 @@ void DBusMenuImporterPrivate::slotItemsPropertiesUpdated(const DBusMenuItemList 
             continue;
         }
 
-        Q_FOREACH (const QString &key, item.properties) {
-            updateActionProperty(action, key, QVariant());
-        }
+        updateAction(action,{},item.properties);
     }
 }
 
@@ -442,8 +431,8 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
             action = d->createAction(id, dbusMenuItem.properties, menu);
             d->m_actionForId.insert(id, action);
 
-            connect(action, &QObject::destroyed, this, [this, id]() {
-                d->m_actionForId.remove(id);
+            connect(action, &QObject::destroyed, this, [this, id, action]() {
+                if (d->m_actionForId.value(id) == action) d->m_actionForId.remove(id);
             });
 
             connect(action, &QAction::triggered, this, [action, id, this]() {
@@ -516,8 +505,9 @@ void DBusMenuImporter::slotAboutToShowDBusCallFinished(QDBusPendingCallWatcher *
     QDBusPendingReply<bool> reply = *watcher;
 
     if (reply.isError()) {
-        qDebug() << "Call to AboutToShow() failed:" << reply.error().message();
-        menuUpdated(menu);
+        // Some exporters implement GetLayout without AboutToShow.
+        if (id && menu->isEmpty()) d->refresh(id);
+        else emit menuUpdated(menu);
         return;
     }
 
@@ -550,28 +540,19 @@ void DBusMenuImporter::slotMenuAboutToShow()
     QMenu *menu = qobject_cast<QMenu *>(sender());
     Q_ASSERT(menu);
 
-    //! update colors to sub-menus based on the parent menu colors
-    if (menu && menu->parent()) {
-        QMenu *parent_menu = qobject_cast<QMenu *>(menu->parent()->parent());
-        if (parent_menu) {
-            QMenu *sub_menu = qobject_cast<QMenu *>(menu->parent());
-            if (sub_menu) {
-                menu->setPalette(sub_menu->palette());
-            }
-        }
-    }
-
     updateMenu(menu);
 }
 
 QMenu *DBusMenuImporter::createMenu(QWidget *parent)
 {
+    // Chameleon paints the translucent surface and sets the compositor blur
+    // region. A QMenu stylesheet or a forced palette overrides that surface.
     return new QMenu(parent);
 }
 
-QIcon DBusMenuImporter::iconForName(const QString &/*name*/)
+QIcon DBusMenuImporter::iconForName(const QString &name)
 {
-    return QIcon();
+    return QIcon::fromTheme(name);
 }
 
 #include "moc_dbusmenuimporter.cpp"
